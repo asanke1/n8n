@@ -34,6 +34,8 @@ export interface ChatHubExecutionContext {
 	responseMode: NonStreamingResponseMode;
 	/** Set true if this execution is resuming now */
 	isResuming: boolean;
+	/** True if a new message needs to be created when execution resumes (external resume only) */
+	createMessageOnResume: boolean;
 	/** Timestamp when the context was registered */
 	timestamp: number;
 	/** Workflow ID (for cleanup of temporary workflows) */
@@ -131,10 +133,10 @@ export class ChatHubExecutionStore {
 	}
 
 	/**
-	 * Mark an execution as resuming (for workflowExecuteBefore notification)
+	 * Mark an execution as resuming from an external trigger (button click, Wait node, Form, etc.)
 	 */
 	async markAsResuming(executionId: string): Promise<void> {
-		await this.update(executionId, { isResuming: true });
+		await this.update(executionId, { isResuming: true, createMessageOnResume: true });
 	}
 
 	/**

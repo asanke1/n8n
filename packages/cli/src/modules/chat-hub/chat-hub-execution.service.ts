@@ -385,7 +385,8 @@ export class ChatHubExecutionService {
 			retryOfMessageId,
 			model,
 			responseMode,
-			isResuming: false, // Initial execution, not a resume
+			isResuming: false,
+			createMessageOnResume: false,
 			timestamp: Date.now(),
 			workflowId: workflowData.id,
 		});
@@ -421,7 +422,7 @@ export class ChatHubExecutionService {
 	/**
 	 * Resume a chat execution (for responseNodes mode when execution is waiting)
 	 *
-	 * This method is non-blocking - it triggers the resume and returns immediately.
+	 * This is called when a user sends a message to resume a waiting execution.
 	 * The ChatHubExecutionWatcherService handles completion via lifecycle events.
 	 */
 	async resumeChatExecution(
@@ -433,7 +434,6 @@ export class ChatHubExecutionService {
 		model: ChatHubConversationModel,
 		_responseMode: 'responseNodes',
 	) {
-		// Mark the waiting message as successful
 		await this.messageRepository.updateChatMessage(previousMessageId, {
 			status: 'success',
 		});
@@ -451,11 +451,12 @@ export class ChatHubExecutionService {
 			status: 'running',
 		});
 
-		// Mark as resuming
+		// Mark as resuming with new message ID (needsMessageOnResume: false since we created it)
 		await this.executionStore.update(execution.id, {
 			previousMessageId,
 			messageId,
 			isResuming: true,
+			createMessageOnResume: false,
 		});
 
 		// Resume the execution - execution watcher handles capturing output

@@ -6,14 +6,14 @@ import { Service } from '@n8n/di';
 import { InstanceSettings } from 'n8n-core';
 import { v4 as uuidv4 } from 'uuid';
 
+import { ChatExecutionManager } from '@/chat/chat-execution-manager';
+import { EventService } from '@/events/event.service';
+
 import { ChatHubExecutionService } from './chat-hub-execution.service';
 import { ChatHubExecutionStore, type ChatHubExecutionContext } from './chat-hub-execution.store';
 import { ChatHubMessageRepository } from './chat-message.repository';
 import { ChatStreamService } from './chat-stream.service';
 import { getLastNodeExecuted, shouldResumeImmediately } from '../../chat/utils';
-
-import { ChatExecutionManager } from '@/chat/chat-execution-manager';
-import { EventService } from '@/events/event.service';
 
 /**
  * Service responsible for handling execution lifecycle events for non-streaming
@@ -52,9 +52,9 @@ export class ChatHubExecutionWatcherService {
 	 * Called when any execution resumes from waiting state.
 	 * This catches ALL resumption scenarios:
 	 * - Auto-resume from shouldResumeImmediately()
-	 * - User sends message to waiting execution
+	 * - User sends message to a chat waiting for response
 	 * - WaitTracker timer expiration
-	 * - External HITL webhooks (form submissions, etc.)
+	 * - External HITL webhooks (third party services, form submissions, approve button clicks...)
 	 */
 	private async handleExecutionResumed(event: {
 		executionId: string;
@@ -71,6 +71,26 @@ export class ChatHubExecutionWatcherService {
 		this.logger.debug(`Chat hub execution ${executionId} resumed, notifying frontend`);
 
 		await this.executionStore.update(executionId, { isResuming: false });
+
+		// External resume (button click, Wait node, Form, Slack HITL, etc.)
+		// Create new message for the follow-up response
+		if (context.createMessageOnResume) {
+			const newMessageId = uuidv4();
+
+			// Mark waiting message as success and create new message
+			await this.messageRepository.updateChatMessage(context.messageId, { status: 'success' });
+			await this.createNextMessage(context, newMessageId, executionId);
+
+			// Update context: link new message to waiting message
+			await this.executionStore.update(executionId, {
+				previousMessageId: context.messageId,
+				messageId: newMessageId,
+				createMessageOnResume: false,
+			});
+
+			context.previousMessageId = context.messageId;
+			context.messageId = newMessageId;
+		}
 
 		// Notify frontend that execution is running again
 		await this.chatStreamService.startExecution(context.userId, context.sessionId);
@@ -191,7 +211,7 @@ export class ChatHubExecutionWatcherService {
 		context: ChatHubExecutionContext,
 		execution: IExecutionResponse,
 	): Promise<void> {
-		this.logger.debug(`Auto-resuming execution ${execution.id}`);
+		this.logger.debug('Triggering auto-resume of execution', { executionId: execution.id });
 
 		// Mark current message as success (not waiting) since we're continuing
 		await this.messageRepository.updateChatMessage(context.messageId, { status: 'success' });
@@ -205,6 +225,7 @@ export class ChatHubExecutionWatcherService {
 			previousMessageId: context.messageId,
 			messageId: newMessageId,
 			isResuming: true,
+			createMessageOnResume: false,
 		});
 
 		// Trigger resume (non-blocking - lifecycle events will handle the rest)
