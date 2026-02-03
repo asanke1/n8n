@@ -1,4 +1,9 @@
-import { type ChatMessageId, type ChatSessionId, ChatHubConversationModel } from '@n8n/api-types';
+import {
+	type ChatMessageId,
+	type ChatSessionId,
+	ChatHubConversationModel,
+	chatHubMessageWithButtonsSchema,
+} from '@n8n/api-types';
 import { Logger } from '@n8n/backend-common';
 import { ExecutionRepository, IExecutionResponse, User } from '@n8n/db';
 import { Service } from '@n8n/di';
@@ -562,7 +567,7 @@ export class ChatHubExecutionService {
 					workflowId,
 				]);
 				if (execution && EXECUTION_FINISHED_STATUSES.includes(execution.status)) {
-					errorText = this.getErrorMessage(execution);
+					errorText = this.extractErrorMessage(execution);
 					break;
 				}
 			} catch (error) {
@@ -582,37 +587,6 @@ export class ChatHubExecutionService {
 		}
 
 		return errorText;
-	}
-
-	/**
-	 * Extract error message from run data
-	 */
-	getErrorMessage(runData: IRun): string | undefined {
-		if (runData.data.resultData.error) {
-			return runData.data.resultData.error.description ?? runData.data.resultData.error.message;
-		}
-		return undefined;
-	}
-
-	getAIOutput(execution: IRun, nodeName: string): string | undefined {
-		const agent = execution.data.resultData.runData[nodeName];
-		if (!agent || !Array.isArray(agent) || agent.length === 0) return undefined;
-
-		const runIndex = agent.length - 1;
-		const mainOutputs = agent[runIndex].data?.main;
-
-		// Check all main output branches for a message
-		if (mainOutputs && Array.isArray(mainOutputs)) {
-			for (const branch of mainOutputs) {
-				if (branch && Array.isArray(branch) && branch.length > 0 && branch[0].json?.output) {
-					if (typeof branch[0].json.output === 'string') {
-						return branch[0].json.output;
-					}
-				}
-			}
-		}
-
-		return undefined;
 	}
 
 	/**
@@ -683,9 +657,19 @@ export class ChatHubExecutionService {
 	}
 
 	/**
+	 * Extract error message from run data
+	 */
+	extractErrorMessage(runData: IRun): string | undefined {
+		if (runData.data.resultData.error) {
+			return runData.data.resultData.error.description ?? runData.data.resultData.error.message;
+		}
+		return undefined;
+	}
+
+	/**
 	 * Extract message content from run data based on response mode
 	 */
-	getMessageFromRunData(runData: IRun, responseMode: NonStreamingResponseMode): string | undefined {
+	extractMessage(runData: IRun, responseMode: NonStreamingResponseMode): string | undefined {
 		const lastNodeExecuted = runData.data.resultData.lastNodeExecuted;
 		if (typeof lastNodeExecuted !== 'string') return undefined;
 
@@ -724,7 +708,15 @@ export class ChatHubExecutionService {
 	): string | undefined {
 		if (responseMode === 'responseNodes') {
 			const sendMessage = entry.sendMessage;
-			return typeof sendMessage === 'string' ? sendMessage : '';
+			if (typeof sendMessage === 'string') {
+				return sendMessage;
+			}
+
+			const result = chatHubMessageWithButtonsSchema.safeParse(sendMessage);
+			if (result.success) {
+				return jsonStringify(result.data);
+			}
+			return '';
 		}
 
 		if (responseMode === 'lastNode') {

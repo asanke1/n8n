@@ -126,8 +126,6 @@ export class ChatHubExecutionWatcherService {
 			return;
 		}
 
-		this.logger.debug('workflowExecuteAfter received', { executionId });
-
 		const context = await this.executionStore.get(executionId);
 		if (!context) return; // Not a tracked chat hub execution
 
@@ -135,7 +133,8 @@ export class ChatHubExecutionWatcherService {
 
 		if (!['success', 'waiting', 'canceled'].includes(runData.status)) {
 			const errorMessage =
-				this.chatHubExecutionService.getErrorMessage(runData) ?? 'Failed to generate a response';
+				this.chatHubExecutionService.extractErrorMessage(runData) ??
+				'Failed to generate a response';
 			await this.pushErrorResults(context, errorMessage);
 			await this.executionStore.remove(executionId);
 			return;
@@ -147,10 +146,7 @@ export class ChatHubExecutionWatcherService {
 			return;
 		}
 
-		const message = this.chatHubExecutionService.getMessageFromRunData(
-			runData,
-			context.responseMode,
-		);
+		const message = this.chatHubExecutionService.extractMessage(runData, context.responseMode);
 
 		if (runData.status === 'waiting') {
 			await this.handleWaitingExecution(context, executionId, message);
@@ -184,7 +180,7 @@ export class ChatHubExecutionWatcherService {
 		await this.chatStreamService.endStream(context.sessionId, context.messageId, 'waiting');
 		await this.chatStreamService.endExecution(context.userId, context.sessionId, 'success');
 
-		// Check if we should auto-resume (responseNodes mode only)
+		// Check if we should auto-resume (after a response was sent by Chat node)
 		if (context.responseMode === 'responseNodes') {
 			const execution = await this.executionRepository.findSingleExecution(executionId, {
 				includeData: true,
@@ -200,7 +196,7 @@ export class ChatHubExecutionWatcherService {
 			}
 		}
 
-		// Not auto-resuming - mark context as "resuming"
+		// Not auto-resuming - mark context as resuming for external resume trigger
 		await this.executionStore.markAsResuming(executionId);
 	}
 
