@@ -5,15 +5,15 @@
  * Can be run directly or used as a reference for custom setups.
  */
 
-import type { Callbacks } from '@langchain/core/callbacks/manager';
 import type { INodeTypeDescription } from 'n8n-workflow';
 import pLimit from 'p-limit';
 
 import type { SimpleWorkflow } from '@/types/workflow';
 import type { BuilderFeatureFlags } from '@/workflow-builder-agent';
 
-import { consumeGenerator, getChatPayload } from '../harness/evaluation-helpers';
 import { createLogger } from '../harness/logger';
+import type { TokenUsageCollector } from '../harness/runner';
+import { TokenUsageTrackingHandler } from '../harness/token-tracking-handler';
 import {
 	runEvaluation,
 	createConsoleLifecycle,
@@ -39,6 +39,7 @@ import {
 	getDefaultTestCaseIds,
 } from './csv-prompt-loader';
 import { sendWebhookNotification } from './webhook';
+import { consumeGenerator, getChatPayload } from '../harness/evaluation-helpers';
 import { generateRunId, isWorkflowStateValues } from '../langsmith/types';
 import { EVAL_TYPES, EVAL_USERS } from '../support/constants';
 import { setupTestEnvironment, createAgent, type ResolvedStageLLMs } from '../support/environment';
@@ -53,8 +54,11 @@ function createWorkflowGenerator(
 	parsedNodeTypes: INodeTypeDescription[],
 	llms: ResolvedStageLLMs,
 	featureFlags?: BuilderFeatureFlags,
-): (prompt: string, callbacks?: Callbacks) => Promise<SimpleWorkflow> {
-	return async (prompt: string, callbacks?: Callbacks): Promise<SimpleWorkflow> => {
+): (prompt: string, tokenUsageCollector?: TokenUsageCollector) => Promise<SimpleWorkflow> {
+	return async (
+		prompt: string,
+		tokenUsageCollector?: TokenUsageCollector,
+	): Promise<SimpleWorkflow> => {
 		const runId = generateRunId();
 
 		const agent = createAgent({
@@ -62,6 +66,10 @@ function createWorkflowGenerator(
 			llms,
 			featureFlags,
 		});
+
+		// Create token tracking handler to capture usage from all LLM calls
+		// (supervisor, discovery, builder, responder agents)
+		const tokenTracker = tokenUsageCollector ? new TokenUsageTrackingHandler() : undefined;
 
 		await consumeGenerator(
 			agent.chat(
@@ -73,7 +81,7 @@ function createWorkflowGenerator(
 				}),
 				EVAL_USERS.LANGSMITH,
 				undefined, // abortSignal
-				callbacks,
+				tokenTracker ? [tokenTracker] : undefined, // externalCallbacks
 			),
 		);
 
@@ -81,6 +89,14 @@ function createWorkflowGenerator(
 
 		if (!state.values || !isWorkflowStateValues(state.values)) {
 			throw new Error('Invalid workflow state: workflow or messages missing');
+		}
+
+		// Report accumulated token usage from all agents
+		if (tokenUsageCollector && tokenTracker) {
+			const usage = tokenTracker.getUsage();
+			if (usage.inputTokens > 0 || usage.outputTokens > 0) {
+				tokenUsageCollector(usage);
+			}
 		}
 
 		return state.values.workflowJSON;
@@ -198,6 +214,7 @@ export async function runV2Evaluation(): Promise<void> {
 		lifecycle,
 		logger,
 		outputDir: args.outputDir,
+		outputCsv: args.outputCsv,
 		timeoutMs: args.timeoutMs,
 		context: { llmCallLimiter },
 	};
