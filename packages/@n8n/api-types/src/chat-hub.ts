@@ -542,3 +542,38 @@ export interface ChatReconnectResponse {
 	/** Last sequence number received by client (for gap detection) */
 	lastSequenceNumber: number;
 }
+
+/**
+ * Artifact generated during chat interaction
+ */
+export interface ChatArtifact {
+	title: string;
+	/**
+	 * Document type (html, md, csv, js etc.)
+	 */
+	type: string;
+	content: string;
+	/**
+	 * Whether the artifact is complete or not (for streaming)
+	 */
+	isIncomplete: boolean;
+	/**
+	 * ID of the message that last updated this artifact
+	 */
+	updatedIn: ChatMessageId;
+}
+
+export interface ChatArtifactCreateCommand {
+	title: string;
+	type: string;
+	content: string;
+	isIncomplete: boolean;
+}
+
+export interface ChatArtifactEditCommand {
+	title: string;
+	oldString: string;
+	newString: string;
+	replaceAll: boolean;
+	isIncomplete: boolean;
+}
