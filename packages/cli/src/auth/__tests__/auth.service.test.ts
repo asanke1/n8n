@@ -14,6 +14,7 @@ import jwt from 'jsonwebtoken';
 import { AuthService } from '@/auth/auth.service';
 import { AUTH_COOKIE_NAME } from '@/constants';
 import type { MfaService } from '@/mfa/mfa.service';
+import type { CacheService } from '@/services/cache/cache.service';
 import { JwtService } from '@/services/jwt.service';
 import type { UrlService } from '@/services/url.service';
 import type { License } from '@/license';
@@ -39,6 +40,7 @@ describe('AuthService', () => {
 	const invalidAuthTokenRepository = mock<InvalidAuthTokenRepository>();
 	const mfaService = mock<MfaService>();
 	const license = mock<License>();
+	const cacheService = mock<CacheService>();
 	const authService = new AuthService(
 		globalConfig,
 		mock(),
@@ -48,6 +50,7 @@ describe('AuthService', () => {
 		userRepository,
 		invalidAuthTokenRepository,
 		mfaService,
+		cacheService,
 	);
 
 	const now = new Date('2024-02-01T01:23:45.678Z');
@@ -66,6 +69,9 @@ describe('AuthService', () => {
 		globalConfig.userManagement.jwtRefreshTimeoutHours = 0;
 		globalConfig.auth.cookie = { secure: true, samesite: 'lax' };
 		license.isWithinUsersLimit.mockReturnValue(true);
+		// cache miss, falls through to DB
+		cacheService.get.mockResolvedValue(undefined);
+		cacheService.set.mockResolvedValue(undefined);
 	});
 
 	describe('createJWTHash', () => {
@@ -162,6 +168,50 @@ describe('AuthService', () => {
 			expect(next).not.toHaveBeenCalled();
 			expect(res.status).toHaveBeenCalledWith(401);
 			expect(res.clearCookie).toHaveBeenCalledWith(AUTH_COOKIE_NAME);
+		});
+
+		it('should return invalid from cache without DB call', async () => {
+			const req = mockReq();
+			req.cookies[AUTH_COOKIE_NAME] = validToken;
+			cacheService.get.mockResolvedValue('1');
+
+			const middleware = authService.createAuthMiddleware({ allowSkipMFA: true });
+			await middleware(req, res, next);
+
+			expect(cacheService.get).toHaveBeenCalled();
+			expect(invalidAuthTokenRepository.existsBy).not.toHaveBeenCalled();
+			expect(res.clearCookie).toHaveBeenCalledWith(AUTH_COOKIE_NAME);
+		});
+
+		it('should fall back to DB on cache failure', async () => {
+			const req = mockReq();
+			req.cookies[AUTH_COOKIE_NAME] = validToken;
+			cacheService.get.mockRejectedValue(new Error('Redis down'));
+			invalidAuthTokenRepository.existsBy.mockResolvedValue(false);
+			userRepository.findOne.mockResolvedValue(user);
+
+			const middleware = authService.createAuthMiddleware({ allowSkipMFA: true });
+			await middleware(req, res, next);
+
+			expect(cacheService.get).toHaveBeenCalled();
+			expect(invalidAuthTokenRepository.existsBy).toHaveBeenCalled();
+			expect(next).toHaveBeenCalled();
+		});
+
+		it('should populate cache after DB reports token as invalid', async () => {
+			const req = mockReq();
+			req.cookies[AUTH_COOKIE_NAME] = validToken;
+			cacheService.get.mockResolvedValue(undefined);
+			invalidAuthTokenRepository.existsBy.mockResolvedValue(true);
+
+			const middleware = authService.createAuthMiddleware({ allowSkipMFA: true });
+			await middleware(req, res, next);
+
+			expect(cacheService.set).toHaveBeenCalledWith(
+				`invalid-auth-token:${validToken}`,
+				'1',
+				expect.any(Number),
+			);
 		});
 
 		it('should 401 but not clear the cookie if 2FA is enforced and not configured for the user', async () => {
@@ -864,6 +914,16 @@ describe('AuthService', () => {
 				token: validToken,
 				expiresAt: new Date('2024-02-08T01:23:45.000Z'),
 			});
+		});
+
+		it('should cache the invalidated token', async () => {
+			await authService.invalidateToken(req);
+
+			expect(cacheService.set).toHaveBeenCalledWith(
+				`invalid-auth-token:${validToken}`,
+				'1',
+				expect.any(Number),
+			);
 		});
 	});
 
